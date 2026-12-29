@@ -131,6 +131,55 @@ class ApiTests(TestCase):
         self.assertEqual(second.status_code, 429)
         self.assertEqual(post.call_count, 1)
 
+    @patch("documents.views.requests.post")
+    def test_paraphrased_question_uses_full_short_document(self, post):
+        c, token = self.signup("frank")
+        uploaded = SimpleUploadedFile(
+            "policy.txt", b"Employees receive thirty days of annual leave."
+        )
+        response = c.post("/api/documents", {"file": uploaded}, HTTP_X_CSRFTOKEN=token)
+        doc_id = response.json()["id"]
+        post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "Thirty days. [1]"}}]
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            result = self.post(
+                c,
+                f"/api/documents/{doc_id}/ask",
+                {"question": "How much vacation can workers take?"},
+                token,
+            )
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["mode"], "generated")
+        messages = post.call_args.kwargs["json"]["messages"]
+        self.assertIn("thirty days of annual leave", messages[1]["content"])
+        self.assertIn("How much vacation", messages[1]["content"])
+
+    @patch("documents.views.requests.post")
+    def test_long_document_answer_discloses_partial_context(self, post):
+        c, token = self.signup("grace")
+        text = (
+            "This project contains important details about technology. " * 220
+        ).encode()
+        response = c.post(
+            "/api/documents",
+            {"file": SimpleUploadedFile("long.txt", text)},
+            HTTP_X_CSRFTOKEN=token,
+        )
+        doc_id = response.json()["id"]
+        post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "A technical document. [1]"}}]
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            result = self.post(
+                c,
+                f"/api/documents/{doc_id}/ask",
+                {"question": "What is written?"},
+                token,
+            )
+        self.assertEqual(result.status_code, 201)
+        self.assertIn("may omit details", result.json()["answer"])
+
 
 class RetrievalTests(TestCase):
     def test_chunks_overlap_and_normalize_whitespace(self):
@@ -158,5 +207,42 @@ class RetrievalTests(TestCase):
             ),
         ]
         result = rank_passages(chunks, "How many days of annual leave?")
-        self.assertEqual(result[0]["page"], 2)
-        self.assertIn("annual leave", result[0]["excerpt"])
+        self.assertEqual([source["page"] for source in result], [1, 2])
+        self.assertIn("annual leave", result[1]["excerpt"])
+
+    def test_document_overview_selects_every_short_document_passage(self):
+        from types import SimpleNamespace
+
+        from .retrieval import rank_passages
+
+        chunks = [
+            SimpleNamespace(content=f"Unique passage {i}", page=i) for i in range(1, 5)
+        ]
+        for question in (
+            "summarize document",
+            "what it written tell me",
+            "main topics",
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(len(rank_passages(chunks, question)), 4)
+
+    def test_long_document_overview_samples_start_and_end(self):
+        from types import SimpleNamespace
+
+        from .retrieval import rank_passages
+
+        chunks = [SimpleNamespace(content=f"Passage {i}", page=i) for i in range(1, 11)]
+        sources = rank_passages(chunks, "summarize this document")
+        self.assertEqual(len(sources), 8)
+        self.assertEqual(sources[0]["page"], 1)
+        self.assertEqual(sources[-1]["page"], 10)
+
+    def test_unrelated_specific_question_is_not_treated_as_overview(self):
+        from types import SimpleNamespace
+
+        from .retrieval import rank_passages
+
+        chunks = [SimpleNamespace(content="The library closes on Sunday", page=1)]
+        sources = rank_passages(chunks, "How much does a ticket cost?")
+        self.assertEqual(len(sources), 1)
+        self.assertIn("library", sources[0]["excerpt"])

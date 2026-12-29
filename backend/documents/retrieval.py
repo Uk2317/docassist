@@ -23,22 +23,55 @@ def split_text(text, size=1000, overlap=150):
     return chunks
 
 
-def rank_passages(chunks, question, limit=4, minimum_score=0.01):
-    """Return the most relevant passages using TF-IDF cosine similarity.
+def is_overview_question(question):
+    """Identify common requests for a document-wide overview."""
+    question = re.sub(r"[^a-z0-9 ]+", " ", question.lower())
+    patterns = (
+        r"\b(summarize|summarise|summary|overview)\b",
+        r"\b(main|key|important)\s+(topics|points|ideas|takeaways|details)\b",
+        r"\bwhat\b.*\b(written|about|says)\b",
+    )
+    return any(re.search(pattern, question) for pattern in patterns)
 
-    Scores are lexical similarities, not probabilities or evidence that a
-    generated answer is correct. Chunks need ``content`` and ``page`` fields.
+
+def rank_passages(chunks, question, limit=8, minimum_score=0.01):
+    """Choose source passages for an LLM to answer a document question.
+
+    Short documents are sent in full, including when the question shares no
+    words with the document. Long documents are bounded to avoid oversized
+    prompts: keyword matches are supplemented with evenly spaced passages.
+    Lexical scores are similarities, not confidence or answer verification.
     """
-    if not chunks:
+    if not chunks or limit <= 0:
         return []
 
-    documents = [chunk.content for chunk in chunks]
-    vectors = TfidfVectorizer(stop_words="english", ngram_range=(1, 2)).fit_transform(
-        documents + [question]
-    )
-    scores = cosine_similarity(vectors[-1], vectors[:-1]).flatten()
-    ranked = sorted(range(len(chunks)), key=lambda index: scores[index], reverse=True)
-    selected = [index for index in ranked[:limit] if scores[index] > minimum_score]
+    def evenly_spaced(count):
+        if count == 1:
+            return [0]
+        return [round(i * (len(chunks) - 1) / (count - 1)) for i in range(count)]
+
+    scores = [0.0] * len(chunks)
+    if len(chunks) <= limit:
+        selected = list(range(len(chunks)))
+    elif is_overview_question(question):
+        selected = evenly_spaced(limit)
+    else:
+        try:
+            documents = [chunk.content for chunk in chunks]
+            vectors = TfidfVectorizer(
+                stop_words="english", ngram_range=(1, 2)
+            ).fit_transform(documents + [question])
+            scores = cosine_similarity(vectors[-1], vectors[:-1]).flatten()
+            ranked = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
+            matches = [i for i in ranked if scores[i] > minimum_score][: limit // 2]
+        except ValueError:
+            matches = []
+        # Supplement lexical matches with document-wide coverage. This is a
+        # best-effort sample, not a guarantee of semantic recall.
+        selected = sorted(set(matches + evenly_spaced(limit)))[:limit]
+        if matches:
+            selected = sorted(set(matches + evenly_spaced(limit - len(matches))))
+
     return [
         {
             "index": number,
