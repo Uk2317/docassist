@@ -1,0 +1,9 @@
+Django>=5.0,<6.0
+pypdf>=5.0,<7.0
+scikit-learn>=1.5,<2.0
+requests>=2.32,<3.0
+python-dotenv>=1.0,<2.0
+gunicorn>=22,<24
+dj-database-url>=2.2,<4
+psycopg[binary]>=3.2,<4
+django-ratelimit>=4.1,<5

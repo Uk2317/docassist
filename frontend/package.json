@@ -1,0 +1,20 @@
+{
+  "name": "docassist-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "format:check": "prettier --check \"src/**/*.{js,jsx,css}\" \"api/*.js\" \"*.js\" \"*.json\" index.html"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "prettier": "3.5.3",
+    "vite": "^5.4.0"
+  }
+}
