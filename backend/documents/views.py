@@ -73,14 +73,31 @@ def limited(request):
     return getattr(request, "limited", False)
 
 
+def llm_settings():
+    """Prefer Gemini when configured; retain OpenAI for existing installations."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        return (
+            gemini_key,
+            os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        )
+    return (
+        os.environ.get("OPENAI_API_KEY", "").strip(),
+        os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+        "https://api.openai.com/v1/chat/completions",
+    )
+
+
 @require_http_methods(["GET"])
 @ensure_csrf_cookie
 def status(request):
+    key, model, _ = llm_settings()
     return JsonResponse(
         {
-            "llm_configured": bool(os.environ.get("OPENAI_API_KEY")),
-            "mode": "llm" if os.environ.get("OPENAI_API_KEY") else "retrieval",
-            "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+            "llm_configured": bool(key),
+            "mode": "llm" if key else "retrieval",
+            "model": model,
             "user": request.user.username if logged(request) else None,
             "csrf_token": get_token(request),
         }
@@ -266,12 +283,12 @@ def ask(request, doc_id):
         sources = rank_passages(chunks, q)
     except ValueError:
         return fail("Not enough searchable text in this document.")
-    key = os.environ.get("OPENAI_API_KEY", "")
+    key, model, endpoint = llm_settings()
     mode = "retrieval"
     if not sources:
         answer = "No matching passages were found. Try a question using terms from the document."
     elif not key:
-        answer = "Selected document passages are shown below. Configure an OpenAI API key on the server to generate an answer."
+        answer = "Selected document passages are shown below. Configure a Gemini or OpenAI API key on the server to generate an answer."
     else:
         if not reserve_generation(request.user):
             return fail(
@@ -284,15 +301,15 @@ def ask(request, doc_id):
         )
         try:
             response = requests.post(
-                "https://api.openai.com/v1/chat/completions",
+                endpoint,
                 headers={
                     "Authorization": f"Bearer {key}",
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+                    "model": model,
                     "temperature": 0.1,
-                    "max_tokens": 500,
+                    "max_tokens": 1024,
                     "messages": [
                         {
                             "role": "system",
